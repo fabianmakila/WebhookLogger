@@ -65,7 +65,7 @@ public class MainConfig {
 			return Objects.requireNonNullElse(this.messageStyle, MessageStyle.NORMAL);
 		}
 
-		public Integer minimumQueueSize() {
+		public Integer minimumBatchSize() {
 			return this.minimumQueueSize == null ? 1 : Math.max(1, this.minimumQueueSize);
 		}
 	}

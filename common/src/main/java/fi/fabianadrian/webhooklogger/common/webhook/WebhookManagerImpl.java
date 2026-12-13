@@ -7,10 +7,13 @@ import net.kyori.adventure.text.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 
 public final class WebhookManagerImpl implements WebhookManager {
 	private final WebhookLogger webhookLogger;
 	private final List<WebhookClient> clients = new ArrayList<>();
+	private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
 	public WebhookManagerImpl(WebhookLogger webhookLogger) {
 		this.webhookLogger = webhookLogger;
@@ -20,6 +23,11 @@ public final class WebhookManagerImpl implements WebhookManager {
 		this.clients.forEach(WebhookClient::shutdown);
 		this.clients.clear();
 		parseWebhooks();
+	}
+
+	public void shutdown() {
+		this.clients.forEach(WebhookClient::shutdown);
+		this.scheduler.shutdown();
 	}
 
 	private void parseWebhooks() {
@@ -34,13 +42,17 @@ public final class WebhookManagerImpl implements WebhookManager {
 				return;
 			}
 
-			WebhookClient client = new WebhookClient(this.webhookLogger, webhook);
+			WebhookClient client = new WebhookClient(this.webhookLogger, webhook, this.scheduler);
 			this.clients.add(client);
 		});
 	}
 
 	@Override
-	public void post(Key key, Component component) {
-		this.clients.forEach(client -> client.post(key, component));
+	public void queue(Key key, Component component) {
+		this.clients.forEach(client -> {
+			if (client.subscribed().contains(key)) {
+				client.queue(component);
+			}
+		});
 	}
 }

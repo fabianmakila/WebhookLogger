@@ -27,6 +27,6 @@ public abstract class AbstractListener {
 				.build();
 
 		Component component = WebhookLogger.MINI_MESSAGE.deserialize(format, audience, resolver);
-		this.webhookManager.post(key(), component);
+		this.webhookManager.queue(key(), component);
 	}
 }

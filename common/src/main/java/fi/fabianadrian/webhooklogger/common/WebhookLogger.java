@@ -12,15 +12,12 @@ import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.slf4j.Logger;
 import org.spongepowered.configurate.ConfigurateException;
 
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 
 public final class WebhookLogger {
 	public static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
 	private final Platform platform;
 	private final ConfigManager configManager;
 	private final WebhookManagerImpl webhookManager;
-	private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
 	public WebhookLogger(Platform platform) {
 		this.platform = platform;
@@ -42,7 +39,7 @@ public final class WebhookLogger {
 	}
 
 	public void shutdown() {
-		this.scheduler.shutdown();
+		this.webhookManager.shutdown();
 	}
 
 	public MainConfig mainConfig() {
@@ -55,10 +52,6 @@ public final class WebhookLogger {
 
 	public Logger logger() {
 		return this.platform.logger();
-	}
-
-	public ScheduledExecutorService scheduler() {
-		return this.scheduler;
 	}
 
 	public DependencyManager dependencyManager() {

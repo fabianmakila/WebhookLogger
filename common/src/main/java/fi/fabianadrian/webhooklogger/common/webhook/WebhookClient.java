@@ -12,12 +12,12 @@ import net.kyori.adventure.text.serializer.ComponentEncoder;
 import net.kyori.adventure.text.serializer.ansi.ANSIComponentSerializer;
 import net.kyori.ansi.ColorLevel;
 
-import java.util.ArrayDeque;
-import java.util.Map;
-import java.util.Queue;
-import java.util.StringJoiner;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -27,11 +27,11 @@ public final class WebhookClient {
 	private final ScheduledFuture<?> scheduledSendMessageTask;
 	private final MainConfig.WebhookConfig config;
 	private final ComponentEncoder<Component, String> serializer;
-	private final Queue<WebHook> webhookQueue = new ArrayDeque<>();
-	private StringJoiner joiner;
-	private int messagesBuffered = 0;
+	private final Queue<String> queue = new ArrayDeque<>();
+	private final Supplier<StringJoiner> joinerFactory;
+	private CompletableFuture<?> pending = CompletableFuture.completedFuture(null);
 
-	public WebhookClient(WebhookLogger webhookLogger, MainConfig.WebhookConfig config) {
+	public WebhookClient(WebhookLogger webhookLogger, MainConfig.WebhookConfig config, ScheduledExecutorService scheduler) {
 		this.webhookLogger = webhookLogger;
 		this.config = config;
 		this.client = WebHookClient.fromURL(config.url());
@@ -41,10 +41,10 @@ public final class WebhookClient {
 				DiscordSerializer discordSerializer = new DiscordSerializer();
 				discordSerializer.setDefaultOptions(DiscordSerializerOptions.defaults().withFlattener(webhookLogger.componentFlattener()));
 				this.serializer = discordSerializer;
-				this.joiner = new StringJoiner("\n");
+				this.joinerFactory = () -> new StringJoiner("\n");
 			}
 			case CODE_BLOCK -> {
-				this.joiner = new StringJoiner("\n", "```ansi\n", "\n```");
+				this.joinerFactory = () -> new StringJoiner("\n", "```ansi\n", "\n```");
 				this.serializer = ANSIComponentSerializer
 						.builder()
 						.colorLevel(ColorLevel.INDEXED_8)
@@ -54,38 +54,28 @@ public final class WebhookClient {
 			default -> throw new IllegalStateException("Unknown message style");
 		}
 
-		this.scheduledSendMessageTask = webhookLogger.scheduler().scheduleAtFixedRate(
-				() -> {
-					if (this.messagesBuffered >= this.config.minimumQueueSize()) {
-						join();
-					}
-					send();
-				},
+		this.scheduledSendMessageTask = scheduler.scheduleAtFixedRate(
+				this::send,
 				0,
 				config.sendRate(),
 				TimeUnit.SECONDS
 		);
 	}
 
-	public void post(Key key, Component component) {
-		if (!this.config.events().contains(key)) {
-			return;
+	public List<Key> subscribed() {
+		return this.config.events();
+	}
+
+	// Queues the message to be sent
+	public void queue(Component component) {
+		String serialized = this.serializer.serialize(component);
+
+		for (Map.Entry<Pattern, String> entry : this.webhookLogger.mainConfig().textReplacements().entrySet()) {
+			Matcher matcher = entry.getKey().matcher(serialized);
+			serialized = matcher.replaceAll(entry.getValue());
 		}
-		this.webhookLogger.scheduler().schedule(() -> {
-			String serialized = this.serializer.serialize(component);
 
-			for (Map.Entry<Pattern, String> entry : this.webhookLogger.mainConfig().textReplacements().entrySet()) {
-				Matcher matcher = entry.getKey().matcher(serialized);
-				serialized = matcher.replaceAll(entry.getValue());
-			}
-
-			if (this.joiner.length() + serialized.length() > 2000) {
-				join();
-			}
-
-			this.joiner.add(serialized);
-			this.messagesBuffered++;
-		}, 0, TimeUnit.SECONDS);
+		this.queue.add(serialized);
 	}
 
 	public void shutdown() {
@@ -94,24 +84,31 @@ public final class WebhookClient {
 		}
 	}
 
-	private void join() {
-		this.webhookQueue.add(WebHook.builder().content(this.joiner.toString()).build());
-		this.messagesBuffered = 0;
-		switch (this.config.messageStyle()) {
-			case NORMAL -> this.joiner = new StringJoiner("\n");
-			case CODE_BLOCK -> this.joiner = new StringJoiner("\n", "```ansi\n", "\n```");
-			default -> throw new IllegalStateException("Unknown message style");
-		}
-	}
-
 	private void send() {
-		WebHook webHook = this.webhookQueue.peek();
-		if (webHook == null) {
+		if (!this.pending.isDone() || this.queue.isEmpty() || this.queue.size() < this.config.minimumBatchSize()) {
 			return;
 		}
-		this.client.sendWebHook(webHook).thenAccept(response -> {
+
+		StringJoiner joiner = this.joinerFactory.get();
+		int joined = 0;
+		for (String message : this.queue) {
+			if (joiner.length() + message.length() <= 2000) {
+				break;
+			}
+			joiner.add(message);
+			joined++;
+		}
+
+		final int joinedTotal = joined;
+
+		WebHook webHook = WebHook.builder().content(joiner.toString()).build();
+		this.pending = this.client.sendWebHook(webHook).thenAccept((response) -> {
 			switch (response.statusCode()) {
-				case 204 -> this.webhookQueue.poll();
+				case 204 -> {
+					for (int i = 0; i < joinedTotal; i++) {
+						this.queue.remove();
+					}
+				}
 				case 429 ->
 						this.webhookLogger.logger().warn("Failed to send a webhook to {} due to rate limit. Consider increasing the sendRate in the configuration to avoid this", this.config.url());
 				default ->

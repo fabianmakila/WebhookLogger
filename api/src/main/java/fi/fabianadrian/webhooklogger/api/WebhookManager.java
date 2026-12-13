@@ -4,5 +4,5 @@ import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 
 public interface WebhookManager {
-	void post(Key key, Component component);
+	void queue(Key key, Component component);
 }
